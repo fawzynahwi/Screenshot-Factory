@@ -1,9 +1,12 @@
 package dev.bouncyshot;
 
 import android.animation.ValueAnimator;
+import android.graphics.Outline;
 import android.content.SharedPreferences;
 import android.util.Log;
 import android.view.View;
+import android.view.ViewOutlineProvider;
+import android.view.animation.LinearInterpolator;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -28,6 +31,15 @@ public class ModuleMain extends XposedModule {
     // fields of com.miui.screenshot.l
     private Field fTop, fScreenW, fScreenH, fThumbW, fThumbH, fPadRight, fLeftX, fBlockH;
     private Field fShadow, fButtons, fMarquee, fSend;
+    private Field fImg, fOverlay, fScaleF, fRadiusStart, fRadiusBtn;
+
+    // droplet look (relative to the thumbnail): diameter, stretch while falling, height at impact
+    private static final float DROP_SIZE = 1.25f, DROP_STRETCH = 0.30f, DROP_SQUASH = 0.55f;
+    private static final int CH_SCALE = 1, CH_TX = 2, CH_TY = 4, CH_CLIP = 8;
+
+    private final Droplet.Pose pose = new Droplet.Pose();
+    private float poseTau = -1f;
+    private final float[] savedAlpha = {1f, 1f, 1f, 1f};
 
     @Override
     public void onPackageReady(PackageReadyParam param) {
@@ -50,7 +62,11 @@ public class ModuleMain extends XposedModule {
 
     private boolean enabled() { return prefs == null || prefs.getBoolean(Prefs.ENABLED, Prefs.DEF_ENABLED); }
     private boolean left() { return prefs == null ? Prefs.DEF_LEFT : prefs.getBoolean(Prefs.LEFT, Prefs.DEF_LEFT); }
-    private boolean bottom() { return prefs == null ? Prefs.DEF_BOTTOM : prefs.getBoolean(Prefs.BOTTOM, Prefs.DEF_BOTTOM); }
+    private boolean droplet() { return prefs == null ? Prefs.DEF_DROPLET : prefs.getBoolean(Prefs.DROPLET, Prefs.DEF_DROPLET); }
+    /** Effective "land at the bottom": the droplet always falls to the bottom. */
+    private boolean bottom() {
+        return droplet() || (prefs == null ? Prefs.DEF_BOTTOM : prefs.getBoolean(Prefs.BOTTOM, Prefs.DEF_BOTTOM));
+    }
 
     private float damping() {
         int p = prefs == null ? Prefs.DEF_DAMPING : prefs.getInt(Prefs.DAMPING, Prefs.DEF_DAMPING);
@@ -131,10 +147,15 @@ public class ModuleMain extends XposedModule {
         fButtons = field(main, "r");
         fMarquee = field(main, "s");
         fSend = field(main, "u");
+        fImg = field(main, "p");
+        fOverlay = field(main, "q");
+        fScaleF = field(main, "C");
+        fRadiusStart = field(main, "c0");
+        fRadiusBtn = field(main, "f0");
 
         // 1) animator factories: swap interpolator + duration (kind picks the stock response)
         hookFactory(main, "E0", 1);
-        hookFactory(main, "H0", 1);
+        hookFactory(main, "H0", 4);
         hookFactory(main, "K", 1);
         hookFactory(main, "F", 3);
         hookFactory(main, "K0", 3);
@@ -175,7 +196,24 @@ public class ModuleMain extends XposedModule {
                 shiftY((View) fMarquee.get(outer), shift);
                 if (!staticFlagG()) shiftY((View) fSend.get(outer), shift);
             }
+            applyDroplet(outerR.get(chain.getThisObject()), (ValueAnimator) chain.getArg(0), CH_TY);
             return r;
+        });
+
+        // 4b) droplet: after each stock listener writes a channel of the screenshot view, rewrite it
+        hookListener(main, "p", CH_SCALE);
+        hookListener(main, "n", CH_CLIP);
+        hookListener(main, "t", CH_TX);
+
+        // 4c) droplet: remember the alphas the stock animation expects at the end
+        hook(exact(main, "O0", Runnable.class)).intercept(chain -> {
+            if (enabled() && droplet()) {
+                Object self = chain.getThisObject();
+                poseTau = -1f;
+                View[] v = lateViews(self);
+                for (int i = 0; i < v.length; i++) savedAlpha[i] = v[i] != null ? v[i].getAlpha() : 1f;
+            }
+            return chain.proceed();
         });
 
         // 5) bottom: touchable region must follow the thumbnail
@@ -223,7 +261,81 @@ public class ModuleMain extends XposedModule {
         });
     }
 
+    private void hookListener(Class<?> main, String inner, int channels) throws Exception {
+        Class<?> c = Class.forName(MAIN + "$" + inner, false, cl);
+        final Field outerF = outerField(c, main);
+        hook(exact(c, "onAnimationUpdate", ValueAnimator.class)).intercept(chain -> {
+            Object r = chain.proceed();
+            applyDroplet(outerF.get(chain.getThisObject()), (ValueAnimator) chain.getArg(0), channels);
+            return r;
+        });
+    }
+
+    private View[] lateViews(Object outer) throws IllegalAccessException {
+        return new View[]{(View) fButtons.get(outer), (View) fMarquee.get(outer),
+                (View) fSend.get(outer), (View) fShadow.get(outer)};
+    }
+
+    /**
+     * Droplet: the stock animators keep running (linear, same duration) so the end state is exactly
+     * the stock one; every frame the screenshot view's transform and clip are overridden here.
+     */
+    private void applyDroplet(Object outer, ValueAnimator va, int channels) throws Exception {
+        if (!enabled() || !droplet()) return;
+        float tau = va.getAnimatedFraction();
+        View[] late = lateViews(outer);
+        if (tau >= 1f) { // stock final state stands
+            for (int i = 0; i < late.length; i++) if (late[i] != null) late[i].setAlpha(savedAlpha[i]);
+            return;
+        }
+        View img = (View) fImg.get(outer);
+        View ovl = (View) fOverlay.get(outer);
+        if (img == null || ovl == null) return;
+
+        if (tau != poseTau) { // one pose per frame, shared by the four listeners
+            float w = fScreenW.getInt(outer), h = fScreenH.getInt(outer);
+            float sF = fScaleF.getFloat(outer);
+            float rEnd = fRadiusBtn.getFloat(outer) / sF;
+            float txEnd = fLeftX.getFloat(outer) - w / 2f + fThumbW.getInt(outer) / 2f;
+            float floor = h - fTop.getInt(outer);
+            Droplet.pose(pose, tau, w, h, sF, fRadiusStart.getFloat(outer), rEnd, txEnd, floor,
+                    DROP_SIZE, DROP_STRETCH, DROP_SQUASH);
+            poseTau = tau;
+        }
+        for (View v : new View[]{img, ovl}) {
+            if ((channels & CH_SCALE) != 0) {
+                v.setPivotX(v.getWidth() / 2f);
+                v.setPivotY(v.getHeight() / 2f);
+                v.setScaleX(pose.sx);
+                v.setScaleY(pose.sy);
+            }
+            if ((channels & CH_TX) != 0) v.setTranslationX(pose.tx);
+            if ((channels & CH_TY) != 0) v.setTranslationY(pose.ty);
+            if ((channels & CH_CLIP) != 0) {
+                final int top = Math.round(v.getHeight() / 2f - pose.hh);
+                final int bottom = Math.round(v.getHeight() / 2f + pose.hh);
+                final float radius = pose.r;
+                v.setOutlineProvider(new ViewOutlineProvider() {
+                    @Override
+                    public void getOutline(View view, Outline outline) {
+                        outline.setRoundRect(0, top, view.getWidth(), bottom, radius);
+                    }
+                });
+                v.setClipToOutline(true);
+            }
+        }
+        // buttons and shadow only show up once the thumbnail has formed
+        float a = Droplet.lateAlpha(tau);
+        for (View v : late) if (v != null) v.setAlpha(a);
+    }
+
     private void tune(ValueAnimator a, int kind) {
+        if (droplet()) {
+            if (kind == 4) a.setInterpolator(t -> Droplet.early(t)); // shadow scale: finish early
+            else a.setInterpolator(new LinearInterpolator());
+            a.setDuration((long) (900L * speed()));
+            return;
+        }
         float response = kind == 1 ? 0.75f : kind == 2 ? 0.77f : 0.86f; // stock values
         a.setInterpolator(new SpringInterpolator(damping(), response));
         a.setDuration((long) (a.getDuration() * speed()));

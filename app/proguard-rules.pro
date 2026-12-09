@@ -3,4 +3,3 @@
 -keep,allowoptimization,allowobfuscation public class * extends io.github.libxposed.api.XposedModule {
     public <init>();
 }
--dontwarn androidx.annotation.**

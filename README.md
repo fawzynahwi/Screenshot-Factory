@@ -1,7 +1,8 @@
 # BouncyShot
 
 Vector/LSPosed module (libxposed API 102) that replaces the thumbnail animation of the HyperOS
-screenshot app with a bouncy spring and lands it bottom-left (switchable in the module's settings).
+screenshot app with either a droplet animation (the screen pinches into a circle, falls, smacks the
+bottom and springs back up into the thumbnail) or a bouncy spring. Left/right is switchable in the settings.
 
 Target: com.miui.screenshot RELEASE-1.6.2.11-02251424 (obfuscated names are pinned to this build).
 

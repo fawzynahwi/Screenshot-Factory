@@ -21,7 +21,7 @@ import io.github.libxposed.service.XposedService;
 public class SettingsActivity extends Activity implements App.Listener {
     private TextView status;
     private Switch enabled;
-    private RadioButton left, right, bottom, top;
+    private RadioButton droplet, spring, left, right, bottom, top;
     private SeekBar damping, speed;
     private TextView dampingLabel, speedLabel;
     private View[] controls;
@@ -60,6 +60,16 @@ public class SettingsActivity extends Activity implements App.Listener {
         enabled.setPadding(0, dp(16), 0, dp(8));
         root.addView(enabled);
 
+        root.addView(label("Animation style", 16, true));
+        RadioGroup styleGroup = new RadioGroup(this);
+        droplet = new RadioButton(this);
+        droplet.setText("Droplet (falls to the bottom and smacks into place)");
+        spring = new RadioButton(this);
+        spring.setText("Spring (bouncy shrink)");
+        styleGroup.addView(droplet);
+        styleGroup.addView(spring);
+        root.addView(styleGroup);
+
         root.addView(label("Thumbnail side", 16, true));
         RadioGroup sideGroup = new RadioGroup(this);
         left = new RadioButton(this);
@@ -86,7 +96,7 @@ public class SettingsActivity extends Activity implements App.Listener {
         damping.setMax(Prefs.MAX_DAMPING - Prefs.MIN_DAMPING);
         root.addView(damping);
         TextView hint1 = new TextView(this);
-        hint1.setText("Lower = bouncier");
+        hint1.setText("Spring style only. Lower = bouncier");
         hint1.setAlpha(0.6f);
         root.addView(hint1);
 
@@ -96,7 +106,7 @@ public class SettingsActivity extends Activity implements App.Listener {
         speed.setMax(Prefs.MAX_SPEED - Prefs.MIN_SPEED);
         root.addView(speed);
         TextView hint2 = new TextView(this);
-        hint2.setText("Higher = slower, gives the bounce more time to play out");
+        hint2.setText("Higher = slower. Droplet takes about 0.9 s at 100%");
         hint2.setAlpha(0.6f);
         root.addView(hint2);
 
@@ -114,11 +124,12 @@ public class SettingsActivity extends Activity implements App.Listener {
         });
         setContentView(scroll);
 
-        controls = new View[]{enabled, left, right, bottom, top, damping, speed};
+        controls = new View[]{enabled, droplet, spring, left, right, bottom, top, damping, speed};
         setControlsEnabled(false);
 
         CompoundButton.OnCheckedChangeListener save = (b, checked) -> { if (!loading) save(); };
         enabled.setOnCheckedChangeListener(save);
+        droplet.setOnCheckedChangeListener((b, c) -> { updateEnabled(); if (!loading) save(); });
         left.setOnCheckedChangeListener(save);
         bottom.setOnCheckedChangeListener(save);
         SeekBar.OnSeekBarChangeListener seek = new SeekBar.OnSeekBarChangeListener() {
@@ -135,6 +146,15 @@ public class SettingsActivity extends Activity implements App.Listener {
 
     private void setControlsEnabled(boolean on) {
         for (View v : controls) v.setEnabled(on);
+        if (on) updateEnabled();
+    }
+
+    /** The droplet always lands at the bottom and has its own physics, so those controls only matter for Spring. */
+    private void updateEnabled() {
+        boolean springMode = !droplet.isChecked();
+        bottom.setEnabled(springMode);
+        top.setEnabled(springMode);
+        damping.setEnabled(springMode);
     }
 
     private void updateLabels() {
@@ -146,6 +166,7 @@ public class SettingsActivity extends Activity implements App.Listener {
         if (prefs == null) return;
         prefs.edit()
                 .putBoolean(Prefs.ENABLED, enabled.isChecked())
+                .putBoolean(Prefs.DROPLET, droplet.isChecked())
                 .putBoolean(Prefs.LEFT, left.isChecked())
                 .putBoolean(Prefs.BOTTOM, bottom.isChecked())
                 .putInt(Prefs.DAMPING, damping.getProgress() + Prefs.MIN_DAMPING)
@@ -178,6 +199,9 @@ public class SettingsActivity extends Activity implements App.Listener {
             prefs = service.getRemotePreferences(Prefs.GROUP);
             loading = true;
             enabled.setChecked(prefs.getBoolean(Prefs.ENABLED, Prefs.DEF_ENABLED));
+            boolean d = prefs.getBoolean(Prefs.DROPLET, Prefs.DEF_DROPLET);
+            droplet.setChecked(d);
+            spring.setChecked(!d);
             boolean l = prefs.getBoolean(Prefs.LEFT, Prefs.DEF_LEFT);
             left.setChecked(l);
             right.setChecked(!l);
