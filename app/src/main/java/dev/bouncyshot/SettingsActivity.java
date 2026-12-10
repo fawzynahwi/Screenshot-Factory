@@ -2,11 +2,14 @@ package dev.bouncyshot;
 
 import android.app.Activity;
 import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
-import android.view.WindowInsets;
+import android.widget.Button;
 import android.widget.CompoundButton;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
@@ -16,107 +19,202 @@ import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
 
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.util.concurrent.TimeUnit;
+
 import io.github.libxposed.service.XposedService;
 
 public class SettingsActivity extends Activity implements App.Listener {
+    private static final int ACCENT = 0xFFEB0013;
+    private static final int BG = 0xFF0D0D0F;
+    private static final int CARD = 0xFF1A1A1D;
+    private static final int TEXT = 0xFFF2F2F3;
+    private static final int SUBTEXT = 0xFF9A9AA0;
+    private static final int OK_GREEN = 0xFF3DDC84;
+
+    private static final String TARGET = "com.miui.screenshot";
+
     private TextView status;
     private Switch enabled;
     private RadioButton droplet, spring, left, right, bottom, top;
     private SeekBar damping, speed;
     private TextView dampingLabel, speedLabel;
+    private Button restart;
+    private TextView restartStatus;
     private View[] controls;
     private SharedPreferences prefs;
     private boolean loading;
+
+    // ---- small UI helpers -----------------------------------------------------------------
 
     private int dp(int v) {
         return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics());
     }
 
-    private TextView label(String text, int sp, boolean bold) {
+    private static ColorStateList accentStates() {
+        return new ColorStateList(
+                new int[][]{{android.R.attr.state_checked}, {}},
+                new int[]{ACCENT, 0xFF6B6B70});
+    }
+
+    private TextView text(String s, int sp, int color, boolean bold) {
         TextView t = new TextView(this);
-        t.setText(text);
+        t.setText(s);
         t.setTextSize(sp);
-        if (bold) t.setTypeface(t.getTypeface(), android.graphics.Typeface.BOLD);
-        t.setPadding(0, dp(16), 0, dp(4));
+        t.setTextColor(color);
+        if (bold) t.setTypeface(t.getTypeface(), Typeface.BOLD);
         return t;
     }
+
+    private LinearLayout card(LinearLayout parent, String title) {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setPadding(dp(18), dp(14), dp(18), dp(16));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(CARD);
+        bg.setCornerRadius(dp(20));
+        c.setBackground(bg);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(14);
+        parent.addView(c, lp);
+        if (title != null) {
+            TextView t = text(title.toUpperCase(), 12, ACCENT, true);
+            t.setLetterSpacing(0.1f);
+            t.setPadding(0, 0, 0, dp(6));
+            c.addView(t);
+        }
+        return c;
+    }
+
+    private RadioButton radio(RadioGroup g, String label) {
+        RadioButton r = new RadioButton(this);
+        r.setText(label);
+        r.setTextColor(TEXT);
+        r.setTextSize(15);
+        r.setButtonTintList(accentStates());
+        r.setPadding(dp(6), dp(8), 0, dp(8));
+        g.addView(r);
+        return r;
+    }
+
+    private SeekBar seek(int max) {
+        SeekBar s = new SeekBar(this);
+        s.setMax(max);
+        s.setProgressTintList(ColorStateList.valueOf(ACCENT));
+        s.setThumbTintList(ColorStateList.valueOf(ACCENT));
+        s.setProgressBackgroundTintList(ColorStateList.valueOf(0x44FFFFFF));
+        return s;
+    }
+
+    private void enable(View v, boolean on) {
+        v.setEnabled(on);
+        v.setAlpha(on ? 1f : 0.4f);
+    }
+
+    private String version() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    // ---- screen ---------------------------------------------------------------------------
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        getWindow().setStatusBarColor(BG);
+        getWindow().setNavigationBarColor(BG);
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(20), dp(12), dp(20), dp(24));
+        root.setPadding(dp(18), dp(8), dp(18), dp(28));
 
-        root.addView(label("BouncyShot", 26, true));
-        status = new TextView(this);
-        status.setText("Connecting to Vector…");
+        // header
+        TextView title = text("BouncyShot", 30, TEXT, true);
+        title.setPadding(dp(4), dp(16), 0, 0);
+        root.addView(title);
+        status = text("Connecting to Vector…", 13, SUBTEXT, false);
+        status.setPadding(dp(4), dp(2), 0, 0);
         root.addView(status);
 
+        // master switch
+        LinearLayout main = card(root, null);
         enabled = new Switch(this);
-        enabled.setText("Bouncy animation");
-        enabled.setTextSize(18);
-        enabled.setPadding(0, dp(16), 0, dp(8));
-        root.addView(enabled);
+        enabled.setText("Custom screenshot animation");
+        enabled.setTextColor(TEXT);
+        enabled.setTextSize(16);
+        enabled.setThumbTintList(accentStates());
+        enabled.setTrackTintList(new ColorStateList(
+                new int[][]{{android.R.attr.state_checked}, {}},
+                new int[]{0x66EB0013, 0x44FFFFFF}));
+        main.addView(enabled);
 
-        root.addView(label("Animation style", 16, true));
+        // style
+        LinearLayout styleCard = card(root, "Animation style");
         RadioGroup styleGroup = new RadioGroup(this);
-        droplet = new RadioButton(this);
-        droplet.setText("Droplet (falls to the bottom and smacks into place)");
-        spring = new RadioButton(this);
-        spring.setText("Spring (bouncy shrink)");
-        styleGroup.addView(droplet);
-        styleGroup.addView(spring);
-        root.addView(styleGroup);
+        droplet = radio(styleGroup, "Droplet: falls to the bottom, smacks, reforms");
+        spring = radio(styleGroup, "Spring: bouncy shrink");
+        styleCard.addView(styleGroup);
 
-        root.addView(label("Thumbnail side", 16, true));
+        // placement
+        LinearLayout place = card(root, "Placement");
         RadioGroup sideGroup = new RadioGroup(this);
-        left = new RadioButton(this);
-        left.setText("Left");
-        right = new RadioButton(this);
-        right.setText("Right");
-        sideGroup.addView(left);
-        sideGroup.addView(right);
-        root.addView(sideGroup);
-
-        root.addView(label("Thumbnail position", 16, true));
+        sideGroup.setOrientation(LinearLayout.HORIZONTAL);
+        left = radio(sideGroup, "Left");
+        right = radio(sideGroup, "Right");
+        place.addView(sideGroup);
         RadioGroup vertGroup = new RadioGroup(this);
-        bottom = new RadioButton(this);
-        bottom.setText("Bottom");
-        top = new RadioButton(this);
-        top.setText("Top (stock)");
-        vertGroup.addView(bottom);
-        vertGroup.addView(top);
-        root.addView(vertGroup);
+        vertGroup.setOrientation(LinearLayout.HORIZONTAL);
+        bottom = radio(vertGroup, "Bottom");
+        top = radio(vertGroup, "Top (stock)");
+        place.addView(vertGroup);
+        TextView placeHint = text("Droplet always lands at the bottom.", 12, SUBTEXT, false);
+        place.addView(placeHint);
 
-        dampingLabel = label("", 16, true);
-        root.addView(dampingLabel);
-        damping = new SeekBar(this);
-        damping.setMax(Prefs.MAX_DAMPING - Prefs.MIN_DAMPING);
-        root.addView(damping);
-        TextView hint1 = new TextView(this);
-        hint1.setText("Spring style only. Lower = bouncier");
-        hint1.setAlpha(0.6f);
-        root.addView(hint1);
+        // feel
+        LinearLayout feel = card(root, "Feel");
+        dampingLabel = text("", 15, TEXT, true);
+        feel.addView(dampingLabel);
+        damping = seek(Prefs.MAX_DAMPING - Prefs.MIN_DAMPING);
+        feel.addView(damping);
+        feel.addView(text("Spring style only. Lower = bouncier.", 12, SUBTEXT, false));
+        speedLabel = text("", 15, TEXT, true);
+        speedLabel.setPadding(0, dp(14), 0, 0);
+        feel.addView(speedLabel);
+        speed = seek(Prefs.MAX_SPEED - Prefs.MIN_SPEED);
+        feel.addView(speed);
+        feel.addView(text("Higher = slower. The droplet takes about 0.9 s at 100%.", 12, SUBTEXT, false));
 
-        speedLabel = label("", 16, true);
-        root.addView(speedLabel);
-        speed = new SeekBar(this);
-        speed.setMax(Prefs.MAX_SPEED - Prefs.MIN_SPEED);
-        root.addView(speed);
-        TextView hint2 = new TextView(this);
-        hint2.setText("Higher = slower. Droplet takes about 0.9 s at 100%");
-        hint2.setAlpha(0.6f);
-        root.addView(hint2);
-
-        TextView note = new TextView(this);
-        note.setText("Changes apply on the next screenshot. Make sure this module is enabled in Vector for com.miui.screenshot.");
-        note.setAlpha(0.6f);
-        note.setPadding(0, dp(24), 0, 0);
-        root.addView(note);
+        // apply
+        LinearLayout apply = card(root, "Apply changes");
+        apply.addView(text("After installing an update the old version stays loaded until the "
+                + "screenshot app restarts. Setting changes apply on the next screenshot.", 13, SUBTEXT, false));
+        restart = new Button(this);
+        restart.setText("Restart screenshot app");
+        restart.setAllCaps(false);
+        restart.setTextColor(0xFFFFFFFF);
+        restart.setTextSize(15);
+        GradientDrawable btnBg = new GradientDrawable();
+        btnBg.setColor(ACCENT);
+        btnBg.setCornerRadius(dp(14));
+        restart.setBackground(btnBg);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(50));
+        blp.topMargin = dp(12);
+        apply.addView(restart, blp);
+        restartStatus = text("", 13, SUBTEXT, false);
+        restartStatus.setGravity(Gravity.START);
+        restartStatus.setPadding(0, dp(8), 0, 0);
+        apply.addView(restartStatus);
+        restart.setOnClickListener(v -> restartScreenshotApp());
 
         ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(BG);
+        scroll.setFillViewport(true);
         scroll.addView(root);
         scroll.setOnApplyWindowInsetsListener((v, insets) -> {
             v.setPadding(0, insets.getSystemWindowInsetTop(), 0, insets.getSystemWindowInsetBottom());
@@ -132,7 +230,7 @@ public class SettingsActivity extends Activity implements App.Listener {
         droplet.setOnCheckedChangeListener((b, c) -> { updateEnabled(); if (!loading) save(); });
         left.setOnCheckedChangeListener(save);
         bottom.setOnCheckedChangeListener(save);
-        SeekBar.OnSeekBarChangeListener seek = new SeekBar.OnSeekBarChangeListener() {
+        SeekBar.OnSeekBarChangeListener seekListener = new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar s, int p, boolean fromUser) {
                 updateLabels();
                 if (fromUser && !loading) save();
@@ -140,26 +238,28 @@ public class SettingsActivity extends Activity implements App.Listener {
             @Override public void onStartTrackingTouch(SeekBar s) {}
             @Override public void onStopTrackingTouch(SeekBar s) {}
         };
-        damping.setOnSeekBarChangeListener(seek);
-        speed.setOnSeekBarChangeListener(seek);
+        damping.setOnSeekBarChangeListener(seekListener);
+        speed.setOnSeekBarChangeListener(seekListener);
     }
 
+    // ---- behaviour ------------------------------------------------------------------------
+
     private void setControlsEnabled(boolean on) {
-        for (View v : controls) v.setEnabled(on);
+        for (View v : controls) enable(v, on);
         if (on) updateEnabled();
     }
 
-    /** The droplet always lands at the bottom and has its own physics, so those controls only matter for Spring. */
+    /** The droplet always lands at the bottom and has its own physics, so those only matter for Spring. */
     private void updateEnabled() {
         boolean springMode = !droplet.isChecked();
-        bottom.setEnabled(springMode);
-        top.setEnabled(springMode);
-        damping.setEnabled(springMode);
+        enable(bottom, springMode);
+        enable(top, springMode);
+        enable(damping, springMode);
     }
 
     private void updateLabels() {
-        dampingLabel.setText("Bounciness (damping " + (damping.getProgress() + Prefs.MIN_DAMPING) + "%)");
-        speedLabel.setText("Duration (" + (speed.getProgress() + Prefs.MIN_SPEED) + "% of stock)");
+        dampingLabel.setText("Bounciness: " + (damping.getProgress() + Prefs.MIN_DAMPING) + "%");
+        speedLabel.setText("Duration: " + (speed.getProgress() + Prefs.MIN_SPEED) + "% of stock");
     }
 
     private void save() {
@@ -172,6 +272,49 @@ public class SettingsActivity extends Activity implements App.Listener {
                 .putInt(Prefs.DAMPING, damping.getProgress() + Prefs.MIN_DAMPING)
                 .putInt(Prefs.SPEED, speed.getProgress() + Prefs.MIN_SPEED)
                 .apply();
+    }
+
+    /** Force-stops the screenshot app through root so it reloads the module. */
+    private void restartScreenshotApp() {
+        enable(restart, false);
+        restartStatus.setTextColor(SUBTEXT);
+        restartStatus.setText("Requesting root…");
+        new Thread(() -> {
+            boolean ok = false;
+            String detail = "";
+            try {
+                Process p = new ProcessBuilder("su", "-c", "am force-stop " + TARGET)
+                        .redirectErrorStream(true).start();
+                StringBuilder out = new StringBuilder();
+                try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
+                    String line;
+                    while ((line = r.readLine()) != null) out.append(line).append('\n');
+                }
+                boolean finished = p.waitFor(20, TimeUnit.SECONDS);
+                if (!finished) {
+                    p.destroyForcibly();
+                    detail = "Timed out waiting for root.";
+                } else {
+                    ok = p.exitValue() == 0;
+                    detail = out.toString().trim();
+                }
+            } catch (Exception e) {
+                detail = String.valueOf(e.getMessage());
+            }
+            final boolean success = ok;
+            final String msg = detail;
+            runOnUiThread(() -> {
+                enable(restart, true);
+                if (success) {
+                    restartStatus.setTextColor(OK_GREEN);
+                    restartStatus.setText("Screenshot app restarted. Take a screenshot to try it.");
+                } else {
+                    restartStatus.setTextColor(ACCENT);
+                    restartStatus.setText("Couldn't run it as root. Allow BouncyShot in KernelSU Next "
+                            + "(Superuser) and try again." + (msg.isEmpty() ? "" : "\n" + msg));
+                }
+            });
+        }).start();
     }
 
     @Override
@@ -192,10 +335,13 @@ public class SettingsActivity extends Activity implements App.Listener {
             if (service == null) {
                 prefs = null;
                 setControlsEnabled(false);
-                status.setText("Not connected to Vector. Enable the module in Vector, then reopen this app.");
+                status.setTextColor(ACCENT);
+                status.setText("● Not connected to Vector. Enable the module there, then reopen this app.");
                 return;
             }
-            status.setText("Connected: " + service.getFrameworkName() + " (API " + service.getApiVersion() + ")");
+            status.setTextColor(OK_GREEN);
+            status.setText("● Connected: " + service.getFrameworkName() + " (API " + service.getApiVersion()
+                    + ")   ·   v" + version());
             prefs = service.getRemotePreferences(Prefs.GROUP);
             loading = true;
             enabled.setChecked(prefs.getBoolean(Prefs.ENABLED, Prefs.DEF_ENABLED));

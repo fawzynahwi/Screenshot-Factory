@@ -52,7 +52,7 @@ public class ModuleMain extends XposedModule {
         }
         try {
             install();
-            log(Log.INFO, TAG, "hooks installed");
+            log(Log.INFO, TAG, "hooks installed (0.3.0)");
         } catch (Throwable t) {
             log(Log.ERROR, TAG, "install failed (different screenshot app version?)", t);
         }
@@ -207,6 +207,8 @@ public class ModuleMain extends XposedModule {
 
         // 4c) droplet: remember the alphas the stock animation expects at the end
         hook(exact(main, "O0", Runnable.class)).intercept(chain -> {
+            log(Log.INFO, TAG, "animation start: enabled=" + enabled() + " droplet=" + droplet()
+                    + " left=" + left() + " prefs=" + (prefs != null));
             if (enabled() && droplet()) {
                 Object self = chain.getThisObject();
                 poseTau = -1f;
@@ -280,7 +282,20 @@ public class ModuleMain extends XposedModule {
      * Droplet: the stock animators keep running (linear, same duration) so the end state is exactly
      * the stock one; every frame the screenshot view's transform and clip are overridden here.
      */
-    private void applyDroplet(Object outer, ValueAnimator va, int channels) throws Exception {
+    private boolean loggedOverrideError;
+
+    private void applyDroplet(Object outer, ValueAnimator va, int channels) {
+        try {
+            applyDropletUnchecked(outer, va, channels);
+        } catch (Throwable t) {
+            if (!loggedOverrideError) {
+                loggedOverrideError = true;
+                log(Log.ERROR, TAG, "droplet override failed", t);
+            }
+        }
+    }
+
+    private void applyDropletUnchecked(Object outer, ValueAnimator va, int channels) throws Exception {
         if (!enabled() || !droplet()) return;
         float tau = va.getAnimatedFraction();
         View[] late = lateViews(outer);
