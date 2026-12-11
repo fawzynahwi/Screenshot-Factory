@@ -1,12 +1,16 @@
 package dev.bouncyshot;
 
 import android.animation.ValueAnimator;
+import android.graphics.ColorMatrix;
+import android.graphics.ColorMatrixColorFilter;
 import android.graphics.Outline;
 import android.content.SharedPreferences;
 import android.util.Log;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
 import android.view.animation.LinearInterpolator;
+import android.widget.ImageView;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -41,6 +45,11 @@ public class ModuleMain extends XposedModule {
     private float poseTau = -1f;
     private final float[] savedAlpha = {1f, 1f, 1f, 1f};
 
+    // polaroid: pose, per-frame cache and the white card that sits behind the photo
+    private final Polaroid.Pose pp = new Polaroid.Pose();
+    private float ppTau = -1f;
+    private View card;
+
     @Override
     public void onPackageReady(PackageReadyParam param) {
         if (!PKG.equals(param.getPackageName())) return;
@@ -52,7 +61,7 @@ public class ModuleMain extends XposedModule {
         }
         try {
             install();
-            log(Log.INFO, TAG, "hooks installed (0.3.0)");
+            log(Log.INFO, TAG, "hooks installed (0.4.0)");
         } catch (Throwable t) {
             log(Log.ERROR, TAG, "install failed (different screenshot app version?)", t);
         }
@@ -62,10 +71,14 @@ public class ModuleMain extends XposedModule {
 
     private boolean enabled() { return prefs == null || prefs.getBoolean(Prefs.ENABLED, Prefs.DEF_ENABLED); }
     private boolean left() { return prefs == null ? Prefs.DEF_LEFT : prefs.getBoolean(Prefs.LEFT, Prefs.DEF_LEFT); }
-    private boolean droplet() { return prefs == null ? Prefs.DEF_DROPLET : prefs.getBoolean(Prefs.DROPLET, Prefs.DEF_DROPLET); }
-    /** Effective "land at the bottom": the droplet always falls to the bottom. */
+    private int style() { return Prefs.readStyle(prefs); }
+    private boolean droplet() { return style() == Prefs.STYLE_DROPLET; }
+    private boolean polaroid() { return style() == Prefs.STYLE_POLAROID; }
+    /** Droplet and Polaroid drive the screenshot view themselves; Spring only retunes the stock animators. */
+    private boolean custom() { return style() != Prefs.STYLE_SPRING; }
+    /** Effective "land at the bottom": droplet and polaroid always land at the bottom. */
     private boolean bottom() {
-        return droplet() || (prefs == null ? Prefs.DEF_BOTTOM : prefs.getBoolean(Prefs.BOTTOM, Prefs.DEF_BOTTOM));
+        return custom() || (prefs == null ? Prefs.DEF_BOTTOM : prefs.getBoolean(Prefs.BOTTOM, Prefs.DEF_BOTTOM));
     }
 
     private float damping() {
@@ -196,7 +209,7 @@ public class ModuleMain extends XposedModule {
                 shiftY((View) fMarquee.get(outer), shift);
                 if (!staticFlagG()) shiftY((View) fSend.get(outer), shift);
             }
-            applyDroplet(outerR.get(chain.getThisObject()), (ValueAnimator) chain.getArg(0), CH_TY);
+            applyCustom(outerR.get(chain.getThisObject()), (ValueAnimator) chain.getArg(0), CH_TY);
             return r;
         });
 
@@ -207,13 +220,21 @@ public class ModuleMain extends XposedModule {
 
         // 4c) droplet: remember the alphas the stock animation expects at the end
         hook(exact(main, "O0", Runnable.class)).intercept(chain -> {
-            log(Log.INFO, TAG, "animation start: enabled=" + enabled() + " droplet=" + droplet()
+            log(Log.INFO, TAG, "animation start: enabled=" + enabled() + " style=" + style()
                     + " left=" + left() + " prefs=" + (prefs != null));
-            if (enabled() && droplet()) {
+            if (enabled() && custom()) {
                 Object self = chain.getThisObject();
                 poseTau = -1f;
+                ppTau = -1f;
                 View[] v = lateViews(self);
                 for (int i = 0; i < v.length; i++) savedAlpha[i] = v[i] != null ? v[i].getAlpha() : 1f;
+                if (polaroid()) {
+                    try {
+                        ensureCard(self);
+                    } catch (Throwable t) {
+                        log(Log.ERROR, TAG, "polaroid card setup failed", t);
+                    }
+                }
             }
             return chain.proceed();
         });
@@ -268,7 +289,7 @@ public class ModuleMain extends XposedModule {
         final Field outerF = outerField(c, main);
         hook(exact(c, "onAnimationUpdate", ValueAnimator.class)).intercept(chain -> {
             Object r = chain.proceed();
-            applyDroplet(outerF.get(chain.getThisObject()), (ValueAnimator) chain.getArg(0), channels);
+            applyCustom(outerF.get(chain.getThisObject()), (ValueAnimator) chain.getArg(0), channels);
             return r;
         });
     }
@@ -284,13 +305,15 @@ public class ModuleMain extends XposedModule {
      */
     private boolean loggedOverrideError;
 
-    private void applyDroplet(Object outer, ValueAnimator va, int channels) {
+    private void applyCustom(Object outer, ValueAnimator va, int channels) {
         try {
-            applyDropletUnchecked(outer, va, channels);
+            if (!enabled()) return;
+            if (droplet()) applyDropletUnchecked(outer, va, channels);
+            else if (polaroid()) applyPolaroidUnchecked(outer, va, channels);
         } catch (Throwable t) {
             if (!loggedOverrideError) {
                 loggedOverrideError = true;
-                log(Log.ERROR, TAG, "droplet override failed", t);
+                log(Log.ERROR, TAG, "animation override failed", t);
             }
         }
     }
@@ -344,11 +367,125 @@ public class ModuleMain extends XposedModule {
         for (View v : late) if (v != null) v.setAlpha(a);
     }
 
+    // ---- polaroid -------------------------------------------------------------------------
+
+    /** Adds the white polaroid card as a sibling right behind the screenshot view. */
+    private void ensureCard(Object outer) throws Exception {
+        View img = (View) fImg.get(outer);
+        if (img == null || !(img.getParent() instanceof ViewGroup)) return;
+        ViewGroup parent = (ViewGroup) img.getParent();
+        if (card != null && card.getParent() == parent) {
+            card.setVisibility(View.VISIBLE);
+            return;
+        }
+        if (card != null && card.getParent() instanceof ViewGroup) ((ViewGroup) card.getParent()).removeView(card);
+        View c = new View(img.getContext());
+        c.setBackgroundColor(0xFFF4F1EA);
+        c.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, Outline outline) {
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), 0.05f * view.getWidth());
+            }
+        });
+        c.setClipToOutline(true);
+        int w = fScreenW.getInt(outer), h = fScreenH.getInt(outer);
+        parent.addView(c, parent.indexOfChild(img), new ViewGroup.LayoutParams(w, h));
+        card = c;
+    }
+
+    /** Card = the photo transform scaled up by 1/CARD_INSET, shifted down so the bottom margin is wider. */
+    private void updateCard(View img) {
+        View c = card;
+        if (c == null || c.getParent() == null || c.getWidth() == 0) return;
+        if (pp.cardAlpha <= 0.01f) {
+            c.setVisibility(View.INVISIBLE);
+            return;
+        }
+        c.setVisibility(View.VISIBLE);
+        float a = Polaroid.CARD_INSET;
+        float d = Polaroid.CARD_OFFSET * c.getHeight() * pp.sy; // screen-space offset of the card centre
+        double rad = Math.toRadians(pp.rot);
+        c.setPivotX(c.getWidth() / 2f);
+        c.setPivotY(c.getHeight() / 2f);
+        c.setScaleX(pp.sx / a);
+        c.setScaleY(pp.sy / a);
+        c.setRotation(pp.rot);
+        c.setTranslationX(pp.tx - (float) Math.sin(rad) * d);
+        c.setTranslationY(pp.ty + (float) Math.cos(rad) * d);
+        c.setAlpha(pp.cardAlpha);
+    }
+
+    private void applyColor(ImageView iv) {
+        float fl = Math.min(1f, pp.flash);
+        float m = pp.bright * (1f - fl), add = 255f * fl;
+        ColorMatrix cm = new ColorMatrix();
+        cm.setSaturation(pp.sat);
+        cm.postConcat(new ColorMatrix(new float[]{
+                m, 0, 0, 0, add,
+                0, m, 0, 0, add,
+                0, 0, m, 0, add,
+                0, 0, 0, 1, 0}));
+        iv.setColorFilter(new ColorMatrixColorFilter(cm));
+    }
+
+    private void applyPolaroidUnchecked(Object outer, ValueAnimator va, int channels) throws Exception {
+        float tau = va.getAnimatedFraction();
+        View[] late = lateViews(outer);
+        View img = (View) fImg.get(outer);
+        View ovl = (View) fOverlay.get(outer);
+        if (tau >= 1f) { // stock final state stands
+            for (int i = 0; i < late.length; i++) if (late[i] != null) late[i].setAlpha(savedAlpha[i]);
+            if (img != null) {
+                img.setRotation(0f);
+                if (img instanceof ImageView) ((ImageView) img).setColorFilter(null);
+            }
+            if (ovl != null) ovl.setRotation(0f);
+            if (card != null) card.setVisibility(View.GONE);
+            return;
+        }
+        if (img == null || ovl == null) return;
+
+        if (tau != ppTau) { // one pose per frame, shared by the stock listeners
+            float w = fScreenW.getInt(outer), h = fScreenH.getInt(outer);
+            float sF = fScaleF.getFloat(outer);
+            float rEnd = fRadiusBtn.getFloat(outer) / sF;
+            float txEnd = fLeftX.getFloat(outer) - w / 2f + fThumbW.getInt(outer) / 2f;
+            float floor = h - fTop.getInt(outer);
+            Polaroid.pose(pp, tau, w, h, sF, fRadiusStart.getFloat(outer), rEnd, txEnd, floor);
+            ppTau = tau;
+            updateCard(img);
+        }
+        for (View v : new View[]{img, ovl}) {
+            if ((channels & CH_SCALE) != 0) {
+                v.setPivotX(v.getWidth() / 2f);
+                v.setPivotY(v.getHeight() / 2f);
+                v.setScaleX(pp.sx);
+                v.setScaleY(pp.sy);
+                v.setRotation(pp.rot);
+            }
+            if ((channels & CH_TX) != 0) v.setTranslationX(pp.tx);
+            if ((channels & CH_TY) != 0) v.setTranslationY(pp.ty);
+            if ((channels & CH_CLIP) != 0) {
+                final float radius = pp.r;
+                v.setOutlineProvider(new ViewOutlineProvider() {
+                    @Override
+                    public void getOutline(View view, Outline outline) {
+                        outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), radius);
+                    }
+                });
+                v.setClipToOutline(true);
+            }
+        }
+        if ((channels & CH_SCALE) != 0 && img instanceof ImageView) applyColor((ImageView) img);
+        float a = Droplet.lateAlpha(tau);
+        for (View v : late) if (v != null) v.setAlpha(a);
+    }
+
     private void tune(ValueAnimator a, int kind) {
-        if (droplet()) {
+        if (custom()) {
             if (kind == 4) a.setInterpolator(t -> Droplet.early(t)); // shadow scale: finish early
             else a.setInterpolator(new LinearInterpolator());
-            a.setDuration((long) (900L * speed()));
+            a.setDuration((long) ((polaroid() ? 1200L : 900L) * speed()));
             return;
         }
         float response = kind == 1 ? 0.75f : kind == 2 ? 0.77f : 0.86f; // stock values

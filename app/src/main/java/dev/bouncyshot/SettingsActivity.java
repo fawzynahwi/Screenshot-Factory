@@ -37,7 +37,7 @@ public class SettingsActivity extends Activity implements App.Listener {
 
     private TextView status;
     private Switch enabled;
-    private RadioButton droplet, spring, left, right, bottom, top;
+    private RadioButton droplet, polaroid, spring, left, right, bottom, top;
     private SeekBar damping, speed;
     private TextView dampingLabel, speedLabel;
     private Button restart;
@@ -157,6 +157,7 @@ public class SettingsActivity extends Activity implements App.Listener {
         LinearLayout styleCard = card(root, "Animation style");
         RadioGroup styleGroup = new RadioGroup(this);
         droplet = radio(styleGroup, "Droplet: falls to the bottom, smacks, reforms");
+        polaroid = radio(styleGroup, "Polaroid: flash, tilted instant photo that develops");
         spring = radio(styleGroup, "Spring: bouncy shrink");
         styleCard.addView(styleGroup);
 
@@ -172,7 +173,7 @@ public class SettingsActivity extends Activity implements App.Listener {
         bottom = radio(vertGroup, "Bottom");
         top = radio(vertGroup, "Top (stock)");
         place.addView(vertGroup);
-        TextView placeHint = text("Droplet always lands at the bottom.", 12, SUBTEXT, false);
+        TextView placeHint = text("Droplet and Polaroid always land at the bottom.", 12, SUBTEXT, false);
         place.addView(placeHint);
 
         // feel
@@ -187,7 +188,7 @@ public class SettingsActivity extends Activity implements App.Listener {
         feel.addView(speedLabel);
         speed = seek(Prefs.MAX_SPEED - Prefs.MIN_SPEED);
         feel.addView(speed);
-        feel.addView(text("Higher = slower. The droplet takes about 0.9 s at 100%.", 12, SUBTEXT, false));
+        feel.addView(text("Higher = slower. Droplet takes about 0.9 s at 100%, Polaroid about 1.2 s.", 12, SUBTEXT, false));
 
         // apply
         LinearLayout apply = card(root, "Apply changes");
@@ -222,12 +223,15 @@ public class SettingsActivity extends Activity implements App.Listener {
         });
         setContentView(scroll);
 
-        controls = new View[]{enabled, droplet, spring, left, right, bottom, top, damping, speed};
+        controls = new View[]{enabled, droplet, polaroid, spring, left, right, bottom, top, damping, speed};
         setControlsEnabled(false);
 
         CompoundButton.OnCheckedChangeListener save = (b, checked) -> { if (!loading) save(); };
         enabled.setOnCheckedChangeListener(save);
-        droplet.setOnCheckedChangeListener((b, c) -> { updateEnabled(); if (!loading) save(); });
+        CompoundButton.OnCheckedChangeListener styleChanged = (b, c) -> { updateEnabled(); if (!loading) save(); };
+        droplet.setOnCheckedChangeListener(styleChanged);
+        polaroid.setOnCheckedChangeListener(styleChanged);
+        spring.setOnCheckedChangeListener(styleChanged);
         left.setOnCheckedChangeListener(save);
         bottom.setOnCheckedChangeListener(save);
         SeekBar.OnSeekBarChangeListener seekListener = new SeekBar.OnSeekBarChangeListener() {
@@ -251,7 +255,7 @@ public class SettingsActivity extends Activity implements App.Listener {
 
     /** The droplet always lands at the bottom and has its own physics, so those only matter for Spring. */
     private void updateEnabled() {
-        boolean springMode = !droplet.isChecked();
+        boolean springMode = spring.isChecked();
         enable(bottom, springMode);
         enable(top, springMode);
         enable(damping, springMode);
@@ -266,7 +270,7 @@ public class SettingsActivity extends Activity implements App.Listener {
         if (prefs == null) return;
         prefs.edit()
                 .putBoolean(Prefs.ENABLED, enabled.isChecked())
-                .putBoolean(Prefs.DROPLET, droplet.isChecked())
+                .putInt(Prefs.STYLE, spring.isChecked() ? Prefs.STYLE_SPRING : polaroid.isChecked() ? Prefs.STYLE_POLAROID : Prefs.STYLE_DROPLET)
                 .putBoolean(Prefs.LEFT, left.isChecked())
                 .putBoolean(Prefs.BOTTOM, bottom.isChecked())
                 .putInt(Prefs.DAMPING, damping.getProgress() + Prefs.MIN_DAMPING)
@@ -345,9 +349,10 @@ public class SettingsActivity extends Activity implements App.Listener {
             prefs = service.getRemotePreferences(Prefs.GROUP);
             loading = true;
             enabled.setChecked(prefs.getBoolean(Prefs.ENABLED, Prefs.DEF_ENABLED));
-            boolean d = prefs.getBoolean(Prefs.DROPLET, Prefs.DEF_DROPLET);
-            droplet.setChecked(d);
-            spring.setChecked(!d);
+            int st = Prefs.readStyle(prefs);
+            droplet.setChecked(st == Prefs.STYLE_DROPLET);
+            polaroid.setChecked(st == Prefs.STYLE_POLAROID);
+            spring.setChecked(st == Prefs.STYLE_SPRING);
             boolean l = prefs.getBoolean(Prefs.LEFT, Prefs.DEF_LEFT);
             left.setChecked(l);
             right.setChecked(!l);
