@@ -6,6 +6,8 @@ while the content ripples, with a bottom-only gradient and tiny dot grid that fl
 as it lands), Droplet (the screen pinches into a circle, falls, smacks the bottom and springs back
 up into the thumbnail) or a bouncy Spring. Left/right is switchable in the settings.
 
+The Scroll and Send buttons become round icon buttons in a single row (switchable in the settings).
+
 Target: com.miui.screenshot RELEASE-1.6.2.11-02251424 (obfuscated names are pinned to this build).
 
 Build: open in Android Studio, or `./gradlew assembleRelease` (needs Android SDK 37).

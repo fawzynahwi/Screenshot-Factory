@@ -15,6 +15,7 @@ public final class Prefs {
     public static final String BOTTOM = "bottom";   // true = bottom, false = top (stock)
     public static final String DAMPING = "damping"; // percent, lower = bouncier
     public static final String SPEED = "speed";     // percent of the stock duration
+    public static final String ICONS = "iconButtons"; // round icon buttons side by side
     public static final String MORPH = "morph";     // liquid: deformation strength, percent
     public static final String DOTS = "dots";       // liquid: dot spacing, percent
 
@@ -30,6 +31,7 @@ public final class Prefs {
     public static final int DEF_DAMPING = 55;
     public static final int DEF_SPEED = 130;
 
+    public static final boolean DEF_ICONS = true;
     public static final int DEF_MORPH = 100;
     public static final int DEF_DOTS = 100;
     public static final int MIN_MORPH = 50;

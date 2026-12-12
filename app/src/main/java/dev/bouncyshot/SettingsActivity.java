@@ -36,7 +36,7 @@ public class SettingsActivity extends Activity implements App.Listener {
     private static final String TARGET = "com.miui.screenshot";
 
     private TextView status;
-    private Switch enabled;
+    private Switch enabled, icons;
     private RadioButton liquid, droplet, polaroid, spring, left, right, bottom, top;
     private SeekBar damping, speed, morph, dots;
     private TextView dampingLabel, speedLabel, morphLabel, dotsLabel;
@@ -191,6 +191,19 @@ public class SettingsActivity extends Activity implements App.Listener {
         feel.addView(speed);
         feel.addView(text("Higher = slower. About 0.9 s (Droplet), 1.2 s (Polaroid) or 1.3 s (Liquid) at 100%.", 12, SUBTEXT, false));
 
+        // buttons
+        LinearLayout btns = card(root, "Buttons");
+        icons = new Switch(this);
+        icons.setText("Round icon buttons, side by side");
+        icons.setTextColor(TEXT);
+        icons.setTextSize(16);
+        icons.setThumbTintList(accentStates());
+        icons.setTrackTintList(new ColorStateList(
+                new int[][]{{android.R.attr.state_checked}, {}},
+                new int[]{0x66EB0013, 0x44FFFFFF}));
+        btns.addView(icons);
+        btns.addView(text("Replaces the stacked Scroll and Send text buttons.", 12, SUBTEXT, false));
+
         // liquid morph
         LinearLayout liq = card(root, "Liquid morph");
         morphLabel = text("", 15, TEXT, true);
@@ -240,11 +253,12 @@ public class SettingsActivity extends Activity implements App.Listener {
         });
         setContentView(scroll);
 
-        controls = new View[]{enabled, liquid, droplet, polaroid, spring, morph, dots, left, right, bottom, top, damping, speed};
+        controls = new View[]{enabled, icons, liquid, droplet, polaroid, spring, morph, dots, left, right, bottom, top, damping, speed};
         setControlsEnabled(false);
 
         CompoundButton.OnCheckedChangeListener save = (b, checked) -> { if (!loading) save(); };
         enabled.setOnCheckedChangeListener(save);
+        icons.setOnCheckedChangeListener(save);
         CompoundButton.OnCheckedChangeListener styleChanged = (b, c) -> { updateEnabled(); if (!loading) save(); };
         liquid.setOnCheckedChangeListener(styleChanged);
         droplet.setOnCheckedChangeListener(styleChanged);
@@ -296,6 +310,7 @@ public class SettingsActivity extends Activity implements App.Listener {
         if (prefs == null) return;
         prefs.edit()
                 .putBoolean(Prefs.ENABLED, enabled.isChecked())
+                .putBoolean(Prefs.ICONS, icons.isChecked())
                 .putInt(Prefs.STYLE, liquid.isChecked() ? Prefs.STYLE_LIQUID : spring.isChecked() ? Prefs.STYLE_SPRING : polaroid.isChecked() ? Prefs.STYLE_POLAROID : Prefs.STYLE_DROPLET)
                 .putInt(Prefs.MORPH, morph.getProgress() + Prefs.MIN_MORPH)
                 .putInt(Prefs.DOTS, dots.getProgress() + Prefs.MIN_DOTS)
@@ -377,6 +392,7 @@ public class SettingsActivity extends Activity implements App.Listener {
             prefs = service.getRemotePreferences(Prefs.GROUP);
             loading = true;
             enabled.setChecked(prefs.getBoolean(Prefs.ENABLED, Prefs.DEF_ENABLED));
+            icons.setChecked(prefs.getBoolean(Prefs.ICONS, Prefs.DEF_ICONS));
             int st = Prefs.readStyle(prefs);
             liquid.setChecked(st == Prefs.STYLE_LIQUID);
             droplet.setChecked(st == Prefs.STYLE_DROPLET);

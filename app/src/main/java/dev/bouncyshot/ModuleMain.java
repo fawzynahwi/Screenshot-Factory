@@ -3,9 +3,13 @@ package dev.bouncyshot;
 import android.animation.ValueAnimator;
 import android.graphics.ColorMatrix;
 import android.graphics.ColorMatrixColorFilter;
+import android.content.res.Resources;
 import android.graphics.Outline;
 import android.graphics.RenderEffect;
 import android.graphics.RuntimeShader;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
 import android.os.Build;
 import android.content.SharedPreferences;
 import android.util.Log;
@@ -14,6 +18,8 @@ import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
 import android.view.animation.LinearInterpolator;
 import android.widget.ImageView;
+import android.widget.RelativeLayout;
+import android.widget.TextView;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -38,7 +44,8 @@ public class ModuleMain extends XposedModule {
     // fields of com.miui.screenshot.l
     private Field fTop, fScreenW, fScreenH, fThumbW, fThumbH, fPadRight, fLeftX, fBlockH;
     private Field fShadow, fButtons, fMarquee, fSend;
-    private Field fImg, fOverlay, fScaleF, fRadiusStart, fRadiusBtn;
+    private Field fImg, fOverlay, fScaleF, fRadiusStart, fRadiusBtn, fLong;
+    private int btnD, btnM; // round button diameter and the stock margin below/above the thumbnail
 
     // droplet look (relative to the thumbnail): diameter, stretch while falling, height at impact
     private static final float DROP_SIZE = 1.25f, DROP_STRETCH = 0.30f, DROP_SQUASH = 0.55f;
@@ -70,7 +77,7 @@ public class ModuleMain extends XposedModule {
         }
         try {
             install();
-            log(Log.INFO, TAG, "hooks installed (0.5.0)");
+            log(Log.INFO, TAG, "hooks installed (0.6.1)");
         } catch (Throwable t) {
             log(Log.ERROR, TAG, "install failed (different screenshot app version?)", t);
         }
@@ -87,6 +94,7 @@ public class ModuleMain extends XposedModule {
         return st;
     }
     private boolean liquid() { return style() == Prefs.STYLE_LIQUID; }
+    private boolean iconButtons() { return prefs == null ? Prefs.DEF_ICONS : prefs.getBoolean(Prefs.ICONS, Prefs.DEF_ICONS); }
     private boolean droplet() { return style() == Prefs.STYLE_DROPLET; }
     private boolean polaroid() { return style() == Prefs.STYLE_POLAROID; }
     /** Droplet and Polaroid drive the screenshot view themselves; Spring only retunes the stock animators. */
@@ -190,6 +198,7 @@ public class ModuleMain extends XposedModule {
         fScaleF = field(main, "C");
         fRadiusStart = field(main, "c0");
         fRadiusBtn = field(main, "f0");
+        fLong = field(main, "t");
 
         // 1) animator factories: swap interpolator + duration (kind picks the stock response)
         hookFactory(main, "E0", 1);
@@ -230,6 +239,9 @@ public class ModuleMain extends XposedModule {
             if (enabled() && bottom()) {
                 Object outer = outerR.get(chain.getThisObject());
                 float shift = -fBlockH.getInt(outer);
+                if (iconButtons() && btnD > 0) { // one row of round buttons right above the thumbnail
+                    shift = -(fThumbH.getInt(outer) + btnD + 2 * btnM);
+                }
                 shiftY((View) fButtons.get(outer), shift);
                 shiftY((View) fMarquee.get(outer), shift);
                 if (!staticFlagG()) shiftY((View) fSend.get(outer), shift);
@@ -243,10 +255,24 @@ public class ModuleMain extends XposedModule {
         hookListener(main, "n", CH_CLIP);
         hookListener(main, "t", CH_TX);
 
+        // 4d) round icon buttons: the app resizes the buttons on every frame (F0), so take that over
+        hook(exact(main, "F0", float.class)).intercept(chain -> {
+            if (!enabled() || !iconButtons()) return chain.proceed();
+            styleButtons(chain.getThisObject());
+            return null;
+        });
+
         // 4c) droplet: remember the alphas the stock animation expects at the end
         hook(exact(main, "O0", Runnable.class)).intercept(chain -> {
             log(Log.INFO, TAG, "animation start: enabled=" + enabled() + " style=" + style()
                     + " left=" + left() + " prefs=" + (prefs != null));
+            if (enabled() && iconButtons()) {
+                try {
+                    styleButtons(chain.getThisObject());
+                } catch (Throwable t) {
+                    log(Log.ERROR, TAG, "icon buttons setup failed", t);
+                }
+            }
             if (enabled() && custom()) {
                 Object self = chain.getThisObject();
                 poseTau = -1f;
@@ -506,6 +532,94 @@ public class ModuleMain extends XposedModule {
         if ((channels & CH_SCALE) != 0 && img instanceof ImageView) applyColor((ImageView) img);
         float a = Droplet.lateAlpha(tau);
         for (View v : late) if (v != null) v.setAlpha(a);
+    }
+
+    // ---- round icon buttons ----------------------------------------------------------------
+
+    private static int dimen(Resources res, String pkg, String name, int fallback) {
+        int id = res.getIdentifier(name, "dimen", pkg);
+        return id != 0 ? res.getDimensionPixelSize(id) : fallback;
+    }
+
+    private static final int TAG_STYLED = 0x7f0f0b5a;
+
+    /** Scroll and Send become round icon buttons in a single row. Idempotent and cheap per frame. */
+    private void styleButtons(Object outer) throws Exception {
+        View share = (View) fButtons.get(outer);
+        if (share == null) return;
+        View group = (View) fSend.get(outer);                    // btnLongShotViewGroup
+        TextView longBtn = (TextView) fLong.get(outer);          // btnLongShot
+        Resources res = share.getResources();
+        String pkg = share.getContext().getPackageName();
+        float dp = res.getDisplayMetrics().density;
+        btnD = dimen(res, pkg, "screenshot_thumbnail_btn_height", Math.round(41.5f * dp));
+        btnM = dimen(res, pkg, "screenshot_thumbnail_btn_margin_top", Math.round(3.6f * dp));
+        int gap = Math.round(8 * dp);
+        boolean hasGroup = group != null && longBtn != null && !staticFlagG();
+
+        if (share instanceof TextView) circleStyle((TextView) share, IconDrawable.SEND, btnD);
+        if (hasGroup) circleStyle(longBtn, IconDrawable.SCROLL, btnD);
+
+        // centre the row over the thumbnail
+        int thumbW = fThumbW.getInt(outer);
+        int rowW = hasGroup ? 2 * btnD + gap : btnD;
+        int off = Math.max(0, (thumbW - rowW) / 2);
+
+        if (hasGroup) {
+            ViewGroup.LayoutParams gl = group.getLayoutParams();
+            ViewGroup.MarginLayoutParams gm = gl instanceof ViewGroup.MarginLayoutParams ? (ViewGroup.MarginLayoutParams) gl : null;
+            if (gl.width != btnD || gl.height != btnD || (gm != null && gm.leftMargin != off)) {
+                gl.width = btnD;
+                gl.height = btnD;
+                if (gm != null) gm.leftMargin = off;
+                group.setLayoutParams(gl);
+            }
+            ViewGroup.LayoutParams cl = longBtn.getLayoutParams();
+            if (cl.width != btnD || cl.height != btnD) {
+                cl.width = btnD;
+                cl.height = btnD;
+                longBtn.setLayoutParams(cl);
+            }
+        }
+        ViewGroup.LayoutParams lp = share.getLayoutParams();
+        if (lp instanceof RelativeLayout.LayoutParams) {
+            RelativeLayout.LayoutParams sp = (RelativeLayout.LayoutParams) lp;
+            boolean done = sp.width == btnD && sp.height == btnD
+                    && sp.leftMargin == (hasGroup ? gap : off)
+                    && (!hasGroup || sp.getRule(RelativeLayout.RIGHT_OF) == group.getId());
+            if (!done) {
+                sp.width = btnD;
+                sp.height = btnD;
+                if (hasGroup) {
+                    sp.removeRule(RelativeLayout.BELOW);
+                    sp.addRule(RelativeLayout.ALIGN_TOP, group.getId());
+                    sp.addRule(RelativeLayout.RIGHT_OF, group.getId());
+                    sp.leftMargin = gap;
+                    sp.topMargin = 0;
+                } else {
+                    sp.leftMargin = off;
+                }
+                share.setLayoutParams(sp);
+            }
+        }
+    }
+
+    private void circleStyle(TextView tv, int icon, int d) {
+        if (tv.getTag(TAG_STYLED) != null) return;
+        CharSequence label = tv.getText();
+        if (label != null && label.length() > 0) tv.setContentDescription(label);
+        tv.setText("");
+        tv.setCompoundDrawables(null, null, null, null);
+        tv.setPadding(0, 0, 0, 0);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.OVAL);
+        bg.setColor(0xE61C1C1E);
+        bg.setStroke(Math.max(1, Math.round(tv.getResources().getDisplayMetrics().density * 0.75f)), 0x33FFFFFF);
+        LayerDrawable ld = new LayerDrawable(new Drawable[]{bg, new IconDrawable(icon)});
+        int pad = Math.round(d * 0.27f);
+        ld.setLayerInset(1, pad, pad, pad, pad);
+        tv.setBackground(ld);
+        tv.setTag(TAG_STYLED, Boolean.TRUE);
     }
 
     // ---- liquid ---------------------------------------------------------------------------
