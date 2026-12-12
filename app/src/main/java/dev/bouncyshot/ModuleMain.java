@@ -77,7 +77,7 @@ public class ModuleMain extends XposedModule {
         }
         try {
             install();
-            log(Log.INFO, TAG, "hooks installed (0.6.1)");
+            log(Log.INFO, TAG, "hooks installed (0.6.4)");
         } catch (Throwable t) {
             log(Log.ERROR, TAG, "install failed (different screenshot app version?)", t);
         }
@@ -586,12 +586,17 @@ public class ModuleMain extends XposedModule {
             RelativeLayout.LayoutParams sp = (RelativeLayout.LayoutParams) lp;
             boolean done = sp.width == btnD && sp.height == btnD
                     && sp.leftMargin == (hasGroup ? gap : off)
-                    && (!hasGroup || sp.getRule(RelativeLayout.RIGHT_OF) == group.getId());
+                    && (!hasGroup || (sp.getRule(RelativeLayout.RIGHT_OF) == group.getId()
+                    && sp.getRule(RelativeLayout.ALIGN_PARENT_START) == 0
+                    && sp.getRule(RelativeLayout.ALIGN_PARENT_LEFT) == 0));
             if (!done) {
                 sp.width = btnD;
                 sp.height = btnD;
                 if (hasGroup) {
                     sp.removeRule(RelativeLayout.BELOW);
+                    // the stock layout pins Send to the parent's start, which overrides RIGHT_OF
+                    sp.removeRule(RelativeLayout.ALIGN_PARENT_START);
+                    sp.removeRule(RelativeLayout.ALIGN_PARENT_LEFT);
                     sp.addRule(RelativeLayout.ALIGN_TOP, group.getId());
                     sp.addRule(RelativeLayout.RIGHT_OF, group.getId());
                     sp.leftMargin = gap;
