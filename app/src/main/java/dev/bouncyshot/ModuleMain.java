@@ -4,6 +4,9 @@ import android.animation.ValueAnimator;
 import android.graphics.ColorMatrix;
 import android.graphics.ColorMatrixColorFilter;
 import android.graphics.Outline;
+import android.graphics.RenderEffect;
+import android.graphics.RuntimeShader;
+import android.os.Build;
 import android.content.SharedPreferences;
 import android.util.Log;
 import android.view.View;
@@ -50,6 +53,12 @@ public class ModuleMain extends XposedModule {
     private float ppTau = -1f;
     private View card;
 
+    // liquid: one AGSL shader on the screenshot view
+    private RuntimeShader liquidShader;
+    private boolean liquidBroken;
+    private float liquidTau = -1f;
+    private final SpringInterpolator liquidSpring = new SpringInterpolator(0.62f, 0.80f);
+
     @Override
     public void onPackageReady(PackageReadyParam param) {
         if (!PKG.equals(param.getPackageName())) return;
@@ -61,7 +70,7 @@ public class ModuleMain extends XposedModule {
         }
         try {
             install();
-            log(Log.INFO, TAG, "hooks installed (0.4.0)");
+            log(Log.INFO, TAG, "hooks installed (0.5.0)");
         } catch (Throwable t) {
             log(Log.ERROR, TAG, "install failed (different screenshot app version?)", t);
         }
@@ -71,7 +80,13 @@ public class ModuleMain extends XposedModule {
 
     private boolean enabled() { return prefs == null || prefs.getBoolean(Prefs.ENABLED, Prefs.DEF_ENABLED); }
     private boolean left() { return prefs == null ? Prefs.DEF_LEFT : prefs.getBoolean(Prefs.LEFT, Prefs.DEF_LEFT); }
-    private int style() { return Prefs.readStyle(prefs); }
+    private int style() {
+        int st = Prefs.readStyle(prefs);
+        // the liquid shader needs Android 13+; fall back to polaroid if unavailable or broken
+        if (st == Prefs.STYLE_LIQUID && (Build.VERSION.SDK_INT < 33 || liquidBroken)) return Prefs.STYLE_POLAROID;
+        return st;
+    }
+    private boolean liquid() { return style() == Prefs.STYLE_LIQUID; }
     private boolean droplet() { return style() == Prefs.STYLE_DROPLET; }
     private boolean polaroid() { return style() == Prefs.STYLE_POLAROID; }
     /** Droplet and Polaroid drive the screenshot view themselves; Spring only retunes the stock animators. */
@@ -84,6 +99,16 @@ public class ModuleMain extends XposedModule {
     private float damping() {
         int p = prefs == null ? Prefs.DEF_DAMPING : prefs.getInt(Prefs.DAMPING, Prefs.DEF_DAMPING);
         return Math.max(Prefs.MIN_DAMPING, Math.min(Prefs.MAX_DAMPING, p)) / 100f;
+    }
+
+    private float morph() {
+        int p = prefs == null ? Prefs.DEF_MORPH : prefs.getInt(Prefs.MORPH, Prefs.DEF_MORPH);
+        return Math.max(Prefs.MIN_MORPH, Math.min(Prefs.MAX_MORPH, p)) / 100f;
+    }
+
+    private float dots() {
+        int p = prefs == null ? Prefs.DEF_DOTS : prefs.getInt(Prefs.DOTS, Prefs.DEF_DOTS);
+        return Math.max(Prefs.MIN_DOTS, Math.min(Prefs.MAX_DOTS, p)) / 100f;
     }
 
     private float speed() {
@@ -226,6 +251,7 @@ public class ModuleMain extends XposedModule {
                 Object self = chain.getThisObject();
                 poseTau = -1f;
                 ppTau = -1f;
+                liquidTau = -1f;
                 View[] v = lateViews(self);
                 for (int i = 0; i < v.length; i++) savedAlpha[i] = v[i] != null ? v[i].getAlpha() : 1f;
                 if (polaroid()) {
@@ -310,6 +336,7 @@ public class ModuleMain extends XposedModule {
             if (!enabled()) return;
             if (droplet()) applyDropletUnchecked(outer, va, channels);
             else if (polaroid()) applyPolaroidUnchecked(outer, va, channels);
+            else if (liquid()) applyLiquidUnchecked(outer, va, channels);
         } catch (Throwable t) {
             if (!loggedOverrideError) {
                 loggedOverrideError = true;
@@ -481,11 +508,75 @@ public class ModuleMain extends XposedModule {
         for (View v : late) if (v != null) v.setAlpha(a);
     }
 
+    // ---- liquid ---------------------------------------------------------------------------
+
+    private void applyLiquidUnchecked(Object outer, ValueAnimator va, int channels) throws Exception {
+        float tau = va.getAnimatedFraction();
+        View[] late = lateViews(outer);
+        View img = (View) fImg.get(outer);
+        View ovl = (View) fOverlay.get(outer);
+        if (tau >= 1f) { // stock final thumbnail takes over exactly where the shader ended
+            for (int i = 0; i < late.length; i++) if (late[i] != null) late[i].setAlpha(savedAlpha[i]);
+            if (img != null) img.setRenderEffect(null);
+            if (ovl != null) ovl.setVisibility(View.VISIBLE);
+            return;
+        }
+        if (img == null || ovl == null) return;
+        if (liquidShader == null) {
+            try {
+                liquidShader = new RuntimeShader(Liquid.AGSL);
+            } catch (Throwable t) {
+                liquidBroken = true; // style() now falls back to polaroid
+                log(Log.ERROR, TAG, "liquid shader failed to compile", t);
+                return;
+            }
+        }
+        // the shader draws everything in screen space, so keep the stock transforms neutral
+        for (View v : new View[]{img, ovl}) {
+            v.setScaleX(1f);
+            v.setScaleY(1f);
+            v.setTranslationX(0f);
+            v.setTranslationY(0f);
+            v.setRotation(0f);
+            v.setClipToOutline(false);
+        }
+        ovl.setVisibility(View.INVISIBLE); // the stock white flash overlay would cover the screen
+
+        if (tau != liquidTau) {
+            liquidTau = tau;
+            float w = img.getWidth(), h = img.getHeight();
+            float u = Math.max(0f, Math.min(1f, (tau - 0.14f) / 0.80f));
+            float po = liquidSpring.getInterpolation(u);
+            float pc = Math.min(po, 1f);
+            float env = (float) Math.pow(Math.sin(Math.PI * u), 1.4);
+            float tl = fLeftX.getFloat(outer);
+            float tw = fThumbW.getInt(outer), th = fThumbH.getInt(outer);
+            float tb = h - fTop.getInt(outer);
+            RuntimeShader s = liquidShader;
+            s.setFloatUniform("res", w, h);
+            s.setFloatUniform("t", tau);
+            s.setFloatUniform("pc", pc);
+            s.setFloatUniform("po", po);
+            s.setFloatUniform("env", env);
+            s.setFloatUniform("amp", morph());
+            s.setFloatUniform("tl", tl);
+            s.setFloatUniform("tr", tl + tw);
+            s.setFloatUniform("tt", tb - th);
+            s.setFloatUniform("tb", tb);
+            s.setFloatUniform("r0", fRadiusStart.getFloat(outer));
+            s.setFloatUniform("rT", fRadiusBtn.getFloat(outer));
+            s.setFloatUniform("cell", Math.max(4f, Liquid.CELL_FRACTION * w * dots()));
+            img.setRenderEffect(RenderEffect.createRuntimeShaderEffect(s, "image"));
+        }
+        float a = Droplet.lateAlpha(tau);
+        for (View v : late) if (v != null) v.setAlpha(a);
+    }
+
     private void tune(ValueAnimator a, int kind) {
         if (custom()) {
             if (kind == 4) a.setInterpolator(t -> Droplet.early(t)); // shadow scale: finish early
             else a.setInterpolator(new LinearInterpolator());
-            a.setDuration((long) ((polaroid() ? 1200L : 900L) * speed()));
+            a.setDuration((long) ((liquid() ? 1300L : polaroid() ? 1200L : 900L) * speed()));
             return;
         }
         float response = kind == 1 ? 0.75f : kind == 2 ? 0.77f : 0.86f; // stock values

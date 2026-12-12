@@ -37,9 +37,9 @@ public class SettingsActivity extends Activity implements App.Listener {
 
     private TextView status;
     private Switch enabled;
-    private RadioButton droplet, polaroid, spring, left, right, bottom, top;
-    private SeekBar damping, speed;
-    private TextView dampingLabel, speedLabel;
+    private RadioButton liquid, droplet, polaroid, spring, left, right, bottom, top;
+    private SeekBar damping, speed, morph, dots;
+    private TextView dampingLabel, speedLabel, morphLabel, dotsLabel;
     private Button restart;
     private TextView restartStatus;
     private View[] controls;
@@ -156,6 +156,7 @@ public class SettingsActivity extends Activity implements App.Listener {
         // style
         LinearLayout styleCard = card(root, "Animation style");
         RadioGroup styleGroup = new RadioGroup(this);
+        liquid = radio(styleGroup, "Liquid morph: pours into the corner, content ripples");
         droplet = radio(styleGroup, "Droplet: falls to the bottom, smacks, reforms");
         polaroid = radio(styleGroup, "Polaroid: flash, tilted instant photo that develops");
         spring = radio(styleGroup, "Spring: bouncy shrink");
@@ -173,7 +174,7 @@ public class SettingsActivity extends Activity implements App.Listener {
         bottom = radio(vertGroup, "Bottom");
         top = radio(vertGroup, "Top (stock)");
         place.addView(vertGroup);
-        TextView placeHint = text("Droplet and Polaroid always land at the bottom.", 12, SUBTEXT, false);
+        TextView placeHint = text("Liquid, Droplet and Polaroid always land at the bottom.", 12, SUBTEXT, false);
         place.addView(placeHint);
 
         // feel
@@ -188,7 +189,23 @@ public class SettingsActivity extends Activity implements App.Listener {
         feel.addView(speedLabel);
         speed = seek(Prefs.MAX_SPEED - Prefs.MIN_SPEED);
         feel.addView(speed);
-        feel.addView(text("Higher = slower. Droplet takes about 0.9 s at 100%, Polaroid about 1.2 s.", 12, SUBTEXT, false));
+        feel.addView(text("Higher = slower. About 0.9 s (Droplet), 1.2 s (Polaroid) or 1.3 s (Liquid) at 100%.", 12, SUBTEXT, false));
+
+        // liquid morph
+        LinearLayout liq = card(root, "Liquid morph");
+        morphLabel = text("", 15, TEXT, true);
+        liq.addView(morphLabel);
+        morph = seek(Prefs.MAX_MORPH - Prefs.MIN_MORPH);
+        liq.addView(morph);
+        liq.addView(text("How strongly the content bends and ripples.", 12, SUBTEXT, false));
+        dotsLabel = text("", 15, TEXT, true);
+        dotsLabel.setPadding(0, dp(14), 0, 0);
+        liq.addView(dotsLabel);
+        dots = seek(Prefs.MAX_DOTS - Prefs.MIN_DOTS);
+        liq.addView(dots);
+        liq.addView(text(android.os.Build.VERSION.SDK_INT >= 33
+                ? "Space between the tiny dots in the gradient."
+                : "Needs Android 13 or newer; falls back to Polaroid on this device.", 12, SUBTEXT, false));
 
         // apply
         LinearLayout apply = card(root, "Apply changes");
@@ -223,12 +240,13 @@ public class SettingsActivity extends Activity implements App.Listener {
         });
         setContentView(scroll);
 
-        controls = new View[]{enabled, droplet, polaroid, spring, left, right, bottom, top, damping, speed};
+        controls = new View[]{enabled, liquid, droplet, polaroid, spring, morph, dots, left, right, bottom, top, damping, speed};
         setControlsEnabled(false);
 
         CompoundButton.OnCheckedChangeListener save = (b, checked) -> { if (!loading) save(); };
         enabled.setOnCheckedChangeListener(save);
         CompoundButton.OnCheckedChangeListener styleChanged = (b, c) -> { updateEnabled(); if (!loading) save(); };
+        liquid.setOnCheckedChangeListener(styleChanged);
         droplet.setOnCheckedChangeListener(styleChanged);
         polaroid.setOnCheckedChangeListener(styleChanged);
         spring.setOnCheckedChangeListener(styleChanged);
@@ -244,6 +262,8 @@ public class SettingsActivity extends Activity implements App.Listener {
         };
         damping.setOnSeekBarChangeListener(seekListener);
         speed.setOnSeekBarChangeListener(seekListener);
+        morph.setOnSeekBarChangeListener(seekListener);
+        dots.setOnSeekBarChangeListener(seekListener);
     }
 
     // ---- behaviour ------------------------------------------------------------------------
@@ -259,18 +279,26 @@ public class SettingsActivity extends Activity implements App.Listener {
         enable(bottom, springMode);
         enable(top, springMode);
         enable(damping, springMode);
+        boolean liquidMode = liquid.isChecked();
+        enable(morph, liquidMode);
+        enable(dots, liquidMode);
+        if (android.os.Build.VERSION.SDK_INT < 33) enable(liquid, false);
     }
 
     private void updateLabels() {
         dampingLabel.setText("Bounciness: " + (damping.getProgress() + Prefs.MIN_DAMPING) + "%");
         speedLabel.setText("Duration: " + (speed.getProgress() + Prefs.MIN_SPEED) + "% of stock");
+        morphLabel.setText("Morph strength: " + (morph.getProgress() + Prefs.MIN_MORPH) + "%");
+        dotsLabel.setText("Dot spacing: " + (dots.getProgress() + Prefs.MIN_DOTS) + "%");
     }
 
     private void save() {
         if (prefs == null) return;
         prefs.edit()
                 .putBoolean(Prefs.ENABLED, enabled.isChecked())
-                .putInt(Prefs.STYLE, spring.isChecked() ? Prefs.STYLE_SPRING : polaroid.isChecked() ? Prefs.STYLE_POLAROID : Prefs.STYLE_DROPLET)
+                .putInt(Prefs.STYLE, liquid.isChecked() ? Prefs.STYLE_LIQUID : spring.isChecked() ? Prefs.STYLE_SPRING : polaroid.isChecked() ? Prefs.STYLE_POLAROID : Prefs.STYLE_DROPLET)
+                .putInt(Prefs.MORPH, morph.getProgress() + Prefs.MIN_MORPH)
+                .putInt(Prefs.DOTS, dots.getProgress() + Prefs.MIN_DOTS)
                 .putBoolean(Prefs.LEFT, left.isChecked())
                 .putBoolean(Prefs.BOTTOM, bottom.isChecked())
                 .putInt(Prefs.DAMPING, damping.getProgress() + Prefs.MIN_DAMPING)
@@ -350,6 +378,7 @@ public class SettingsActivity extends Activity implements App.Listener {
             loading = true;
             enabled.setChecked(prefs.getBoolean(Prefs.ENABLED, Prefs.DEF_ENABLED));
             int st = Prefs.readStyle(prefs);
+            liquid.setChecked(st == Prefs.STYLE_LIQUID);
             droplet.setChecked(st == Prefs.STYLE_DROPLET);
             polaroid.setChecked(st == Prefs.STYLE_POLAROID);
             spring.setChecked(st == Prefs.STYLE_SPRING);
@@ -361,6 +390,8 @@ public class SettingsActivity extends Activity implements App.Listener {
             top.setChecked(!b);
             damping.setProgress(prefs.getInt(Prefs.DAMPING, Prefs.DEF_DAMPING) - Prefs.MIN_DAMPING);
             speed.setProgress(prefs.getInt(Prefs.SPEED, Prefs.DEF_SPEED) - Prefs.MIN_SPEED);
+            morph.setProgress(prefs.getInt(Prefs.MORPH, Prefs.DEF_MORPH) - Prefs.MIN_MORPH);
+            dots.setProgress(prefs.getInt(Prefs.DOTS, Prefs.DEF_DOTS) - Prefs.MIN_DOTS);
             updateLabels();
             loading = false;
             setControlsEnabled(true);

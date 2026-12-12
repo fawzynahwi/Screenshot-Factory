@@ -15,17 +15,27 @@ public final class Prefs {
     public static final String BOTTOM = "bottom";   // true = bottom, false = top (stock)
     public static final String DAMPING = "damping"; // percent, lower = bouncier
     public static final String SPEED = "speed";     // percent of the stock duration
+    public static final String MORPH = "morph";     // liquid: deformation strength, percent
+    public static final String DOTS = "dots";       // liquid: dot spacing, percent
 
     public static final boolean DEF_ENABLED = true;
     public static final int STYLE_DROPLET = 0;
     public static final int STYLE_POLAROID = 1;
     public static final int STYLE_SPRING = 2;
-    public static final int DEF_STYLE = STYLE_POLAROID;
+    public static final int STYLE_LIQUID = 3;
+    public static final int DEF_STYLE = STYLE_LIQUID;
     public static final boolean DEF_DROPLET = true;
     public static final boolean DEF_LEFT = true;
     public static final boolean DEF_BOTTOM = true;
     public static final int DEF_DAMPING = 55;
     public static final int DEF_SPEED = 130;
+
+    public static final int DEF_MORPH = 100;
+    public static final int DEF_DOTS = 100;
+    public static final int MIN_MORPH = 50;
+    public static final int MAX_MORPH = 150;
+    public static final int MIN_DOTS = 60;
+    public static final int MAX_DOTS = 200;
 
     public static final int MIN_DAMPING = 40;
     public static final int MAX_DAMPING = 95;

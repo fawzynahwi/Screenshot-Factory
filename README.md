@@ -1,7 +1,8 @@
 # BouncyShot
 
 Vector/LSPosed module (libxposed API 102) that replaces the thumbnail animation of the HyperOS
-screenshot app with one of three styles: Polaroid (white flash, a tilted instant photo that develops
+screenshot app with one of four styles: Liquid morph (Android 13+; the screen pours into the corner
+while the content ripples, with a bottom-only gradient and tiny dot grid that flow along), Polaroid (white flash, a tilted instant photo that develops
 as it lands), Droplet (the screen pinches into a circle, falls, smacks the bottom and springs back
 up into the thumbnail) or a bouncy Spring. Left/right is switchable in the settings.
 
