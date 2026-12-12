@@ -2,7 +2,7 @@
   <img src="icon.png" width="112" alt="BouncyShot icon">
 </p>
 
-<h1 align="center">BouncyShot</h1>
+<h1 align="center">Bouncy-SS</h1>
 
 <p align="center">
   Fluid, bouncy screenshot animations for HyperOS.<br>
